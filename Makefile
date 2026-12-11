@@ -44,7 +44,7 @@ install-mpfi: _venv install-mpfi-prereqs
 	@$(VENV_PYTHON) -c 'from fractions import Fraction; from zolotone.mpfi import MPFIInterval; q = Fraction(1, 3); r = MPFIInterval(q); assert r.lower() <= q <= r.upper(); print("Native MPFI enclosure check passed")'
 
 
-.PHONY: nightly install install-prereqs unit-tests clean run-docker
+.PHONY: equality_nightly install install-prereqs unit-tests clean run-docker
 .PHONY: _check-python _venv _python-deps _install-dreal
 .PHONY: _install-rust _install-rival _download_ac_int _bazelisk
 
@@ -192,17 +192,16 @@ unit-tests:
 	@$(VENV_PYTHON) -m infra.unittests
 	@echo "Complete"
 
-# Bazelisk is a non-sudo version of Bazel used for nightly.
+# Bazelisk is a non-sudo version of Bazel used for equality_nightly.
 _bazelisk:
 	mkdir -p "$$HOME/.local/bin"; \
 	curl -L $(BAZELISK_URL) -o "$$HOME/.local/bin/bazel"; \
 	chmod +x "$$HOME/.local/bin/bazel"
 
-nightly: clean _bazelisk install
-	@echo "Running design checks..."; \
-	$(VENV_PYTHON) infra/run_designs.py \
-		--report "$(DESIGNS_REPORT)" \
-		--timeout "$(DESIGN_TIMEOUT_S)" \
-		--max-workers "$(DESIGN_MAX_WORKERS)"; \
-	$(VENV_PYTHON) infra/make_designs_html.py --report-dir "$(REPORTS_DIR)"; \
-	echo "Reports written to $(REPORTS_DIR)"; \
+# Preserved equality-verification workflow; nightly is available for a new job.
+equality_nightly: clean _bazelisk install
+	@VENV_PYTHON="$(VENV_PYTHON)" \
+		REPORTS_DIR="$(REPORTS_DIR)" DESIGNS_REPORT="$(DESIGNS_REPORT)" \
+		DESIGN_TIMEOUT_S="$(DESIGN_TIMEOUT_S)" \
+		DESIGN_MAX_WORKERS="$(DESIGN_MAX_WORKERS)" \
+		bash infra/equality_nightly.sh

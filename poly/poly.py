@@ -19,8 +19,8 @@ else:
 
 
 if __name__ == '__main__':
-    input_bits = 16
-    input_fraction_bits = 12
+    input_bits = 20
+    input_fraction_bits = 20
     output_fraction_bits = 12
     function = lambda x: math.sin(x * math.pi * 2)
     degree = 5
