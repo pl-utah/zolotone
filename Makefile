@@ -44,7 +44,7 @@ install-mpfi: _venv install-mpfi-prereqs
 	@$(VENV_PYTHON) -c 'from fractions import Fraction; from zolotone.mpfi import MPFIInterval; q = Fraction(1, 3); r = MPFIInterval(q); assert r.lower() <= q <= r.upper(); print("Native MPFI enclosure check passed")'
 
 
-.PHONY: equality_nightly install install-prereqs unit-tests clean run-docker
+.PHONY: equality-nightly nightly _poly-deps install install-prereqs unit-tests clean run-docker
 .PHONY: _check-python _venv _python-deps _install-dreal
 .PHONY: _install-rust _install-rival _download_ac_int _bazelisk
 
@@ -199,9 +199,16 @@ _bazelisk:
 	chmod +x "$$HOME/.local/bin/bazel"
 
 # Preserved equality-verification workflow; nightly is available for a new job.
-equality_nightly: clean _bazelisk install
+equality-nightly: clean _bazelisk install
 	@VENV_PYTHON="$(VENV_PYTHON)" \
 		REPORTS_DIR="$(REPORTS_DIR)" DESIGNS_REPORT="$(DESIGNS_REPORT)" \
 		DESIGN_TIMEOUT_S="$(DESIGN_TIMEOUT_S)" \
 		DESIGN_MAX_WORKERS="$(DESIGN_MAX_WORKERS)" \
 		bash infra/equality_nightly.sh
+
+# The polynomial sweep only needs the SCIP Python package, not the equality tools.
+_poly-deps: _venv
+	@$(VENV_PIP) install -r poly/requirements.txt
+
+nightly: _poly-deps
+	@VENV_PYTHON="$(VENV_PYTHON)" bash infra/poly_nightly.sh

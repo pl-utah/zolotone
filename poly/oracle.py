@@ -4,6 +4,8 @@ These references use the supplied function's numerical precision; this is not
 an arbitrary-precision oracle or a proof of correct rounding.
 """
 
+import math
+
 def sample_function(function, input_codes, *, input_fraction_bits=8,
                     output_fraction_bits=8):
     """Return (input_code, lower, upper) rows with a single target output code."""
@@ -11,7 +13,13 @@ def sample_function(function, input_codes, *, input_fraction_bits=8,
     output_scale = 1 << output_fraction_bits
     samples = []
     for code in input_codes:
-        value = round(function(code / input_scale) * output_scale)
+        x = code / input_scale
+        reference = function(x)
+        if not math.isfinite(reference):
+            if math.isnan(reference):
+                raise ValueError(f"Reference function returned NaN at x={x}")
+            raise OverflowError(f"Reference function returned infinity at x={x}")
+        value = round(reference * output_scale)
         samples.append((code, value, value))
     return samples
 

@@ -1,6 +1,7 @@
 """SCIP polynomial fitting, counterexample refinement, and range splitting."""
 
 from pyscipopt import Model, quicksum
+import time
 
 if __package__:
     from .eval_poly import evaluate_integer_polynomial
@@ -28,7 +29,8 @@ def _fit_integer_polynomial_single(
     constraint_batch_size=128,
     sumepsilon=1e-12,
     io_bits=64,
-    intermediate_bits=128
+    intermediate_bits=128,
+    timings=None,
 ):
     """
     Fit integer coefficients for a final-right-shift polynomial.
@@ -87,6 +89,7 @@ def _fit_integer_polynomial_single(
         solver = Model("integer_polynomial")
         solver.hideOutput()
         solver.setRealParam("limits/time", time_limit)
+        solver.setIntParam("parallel/maxnthreads", 1)
         # The shift-and-propagate heuristic can fail on explicitly free integer
         # variables by attempting to set one of their bounds to infinity.
         solver.setIntParam("heuristics/shiftandpropagate/freq", -1)
@@ -173,10 +176,17 @@ def _fit_integer_polynomial_single(
         try:
             for index in sorted(active_indices):
                 add_sample_constraint(solver, multipliers, samples[index])
+            optimize_started = time.perf_counter()
             try:
                 solver.optimize()
             except Exception as error:
                 raise RuntimeError(f"SCIP failed while optimizing: {error}") from error
+            finally:
+                if timings is not None:
+                    timings["solver_seconds"] = (
+                        timings.get("solver_seconds", 0.0)
+                        + time.perf_counter() - optimize_started
+                    )
             status = solver.getStatus()
             solution = solver.getBestSol()
             if solution is None:
@@ -200,9 +210,7 @@ def _fit_integer_polynomial_single(
             f"{coefficient} * x**{j}"
             for j, coefficient in enumerate(coefficients)
         ]
-        print("Fitted integer polynomial:")
-        print(f"({' + '.join(integer_terms)}) >> {shift}")
-
+        
         violations = []
         violation_details = {}
         for index, (x, lower, upper) in enumerate(samples):
@@ -259,6 +267,7 @@ def fit_integer_polynomial(
     plot_ax=None,
     io_bits=64,
     intermediate_bits=128,
+    timings=None,
 ):
     """Fit polynomials with signed arithmetic bounds, splitting on failure.
 
@@ -299,6 +308,7 @@ def fit_integer_polynomial(
                     sumepsilon=sumepsilon,
                     io_bits=io_bits,
                     intermediate_bits=intermediate_bits,
+                    timings=timings,
                 )
             )
             return PolynomialSegment(
