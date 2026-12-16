@@ -43,8 +43,7 @@ FUNCTIONS = {
 
 # Edit these values to change the nightly sweep; there is intentionally no CLI.
 SWEEP = {
-    "input_bits": (12, 14, 16),
-    "input_fraction_bits": (12, 14, 16),
+    "input_format": ((12, 12), (16, 16), (20, 20)),
     "output_fraction_bits": (12, 14, 16),
     "degree": (3, 5, 7),
     "batch_size": (32, 64, 128),
@@ -54,7 +53,10 @@ SWEEP = {
 }
 
 # Order is shared by CSV and HTML. Missing measurements remain blank.
-CONFIG_FIELDS = ("function", *SWEEP)
+CONFIG_FIELDS = (
+    "function", "input_bits", "input_fraction_bits",
+    *(field for field in SWEEP if field != "input_format"),
+)
 TIME_FRACTION_FIELDS = (
     "oracle_fraction", "solver_fraction", "poly_verification_fraction",
 )
@@ -450,11 +452,19 @@ def clean_previous_outputs():
 
 
 def configurations():
-    parameter_fields = tuple(SWEEP)
+    parameter_fields = tuple(
+        field for field in SWEEP if field not in ("function", "input_format")
+    )
     axes = [SWEEP[field] for field in parameter_fields]
-    for function in FUNCTIONS:
+    for function in SWEEP.get("function", FUNCTIONS):
         for values in itertools.product(*axes):
-            yield dict(function=function, **dict(zip(parameter_fields, values)))
+            for input_bits, input_fraction_bits in SWEEP["input_format"]:
+                yield dict(
+                    function=function,
+                    input_bits=input_bits,
+                    input_fraction_bits=input_fraction_bits,
+                    **dict(zip(parameter_fields, values)),
+                )
 
 
 def solver_environment():
