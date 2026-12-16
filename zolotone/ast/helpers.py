@@ -4,36 +4,6 @@ from .node import Node
 from .nodes import Const, Op, Primitive
 
 
-def integer_lookup(
-    x: Node,
-    table: tuple[int, ...],
-    out: Q | UQ,
-) -> Node:
-    """Select a typed tuple entry using the input's integer code."""
-    from ..components.basics import basic_sub
-
-    input_dtype = x.dtype
-    if not isinstance(input_dtype, (Q, UQ)):
-        raise TypeError("integer lookup input must be Q or UQ")
-    bits = input_dtype.total_bits()
-    minimum = -(1 << (bits - 1)) if isinstance(input_dtype, Q) else 0
-    maximum = (1 << (bits - int(isinstance(input_dtype, Q)))) - 1
-    if len(table) != maximum - minimum + 1:
-        raise ValueError("integer lookup table must cover every input code")
-
-    values = Const(Tuple(*(out for _ in table)).from_values(
-        *(out.from_bits(raw) for raw in table)
-    ))
-    index_dtype = UQ(bits, 0)
-    # Shift signed codes so the dtype's minimum value maps to tuple index zero.
-    index = basic_sub(
-        x,
-        Const(index_dtype.from_bits(minimum & ((1 << bits) - 1))),
-        out=index_dtype,
-    )
-    return Tuple_get_item(values, index)
-
-
 def Copy(x: Node) -> Node:
     if not isinstance(x, Node):
         raise TypeError(f"Copy argument must be a Node, got {type(x).__name__}")

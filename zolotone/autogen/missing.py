@@ -5,6 +5,8 @@ from __future__ import annotations
 from fractions import Fraction
 import hashlib
 import math
+import os
+import warnings
 
 from ..errors import InfeasibleError, MissingError, ZolotoneError
 from ..rival import (
@@ -14,10 +16,9 @@ from ..rival import (
 from ..rival.analysis import analyze_typed_domain
 from ..spec.spec_ast import If, RealExpr, RealLit, RealVar, Round, SpecNode, substitute_spec_node
 from ..spec.spec_context import SpecContext
-from ..types import DataType, Q, UQ
-from ..ast.helpers import integer_lookup
+from ..types import DataType, Q, Tuple, UQ
 from ..ast.node import Node
-from ..ast.nodes import Primitive
+from ..ast.nodes import Const, Primitive
 from .spec_validation import (
     _condition_conjuncts,
     _fixed_point_result_fits,
@@ -27,6 +28,34 @@ from .spec_validation import (
 
 
 MAX_GENERATED_TABLE_ENTRIES = 1 << 24
+AUTOGEN_POLY_ENV = "ZOLOTONE_AUTOGEN_POLY"
+
+
+def integer_lookup(x: Node, table: tuple[int, ...], out: Q | UQ) -> Node:
+    """Select a typed tuple entry using the input's integer code."""
+    from ..ast.helpers import Tuple_get_item
+    from ..components.basics import basic_sub
+
+    input_dtype = x.dtype
+    if not isinstance(input_dtype, (Q, UQ)):
+        raise TypeError("integer lookup input must be Q or UQ")
+    bits = input_dtype.total_bits()
+    minimum = -(1 << (bits - 1)) if isinstance(input_dtype, Q) else 0
+    maximum = (1 << (bits - int(isinstance(input_dtype, Q)))) - 1
+    if len(table) != maximum - minimum + 1:
+        raise ValueError("integer lookup table must cover every input code")
+
+    values = Const(Tuple(*(out for _ in table)).from_values(
+        *(out.from_bits(raw) for raw in table)
+    ))
+    index_dtype = UQ(bits, 0)
+    # Shift signed codes so the dtype's minimum value maps to tuple index zero.
+    index = basic_sub(
+        x,
+        Const(index_dtype.from_bits(minimum & ((1 << bits) - 1))),
+        out=index_dtype,
+    )
+    return Tuple_get_item(values, index)
 
 
 def _lut_frac_bits(expression: RealExpr) -> int | None:
@@ -173,6 +202,7 @@ def _build_missing_primitive(
 
     entries: list[int] = []
     unreachable_points: list[int] = []
+    polynomial_samples: list[tuple[int, int, int]] = []
     try:
         for point in range(lower, upper + 1):
             result = evaluator.apply_point([point])
@@ -197,6 +227,7 @@ def _build_missing_primitive(
             raw_value = scaled & mask
 
             entries.append(raw_value)
+            polynomial_samples.append((point, scaled, scaled))
     except ValueError as exc:
         raise ZolotoneError(
             f"Could not evaluate generated component {component_name!r} "
@@ -206,6 +237,26 @@ def _build_missing_primitive(
         raise InfeasibleError(
             f"Generated component {component_name!r} has no reachable input codes"
         )
+    if os.environ.get(AUTOGEN_POLY_ENV) == "1":
+        try:
+            # Keep this as an opt-in experiment: the LUT remains the generated
+            # implementation while the polynomial fitting path is exercised.
+            from poly.fit_poly import fit_integer_polynomial
+
+            fit_integer_polynomial(
+                polynomial_samples,
+                degree=3,
+                coefficient_bits=12,
+                time_limit=5,
+                io_bits=max(64, dtype.total_bits() + 1, output_dtype.total_bits() + 1),
+                intermediate_bits=128,
+            )
+        except Exception as exc:
+            warnings.warn(
+                f"Polynomial fitting for {component_name!r} failed: {exc}",
+                RuntimeWarning,
+                stacklevel=2,
+            )
     dtype_minimum = (
         -(1 << (dtype.total_bits() - 1)) if isinstance(dtype, Q) else 0
     )
