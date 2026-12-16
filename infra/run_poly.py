@@ -29,9 +29,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 FUNCTIONS = {
-    "sin": (lambda x: math.sin(x), "sin(x)"),
-    "cos": (lambda x: math.cos(x), "cos(x)"),
-    #"sin_tau": (lambda x: math.sin(math.pi * x / 2), "sin(pi*x/2)"),
+    #"sin": (lambda x: math.sin(x), "sin(x)"),
+    #"cos": (lambda x: math.cos(x), "cos(x)"),
+    "sin_pi_div_2": (lambda x: math.sin(math.pi * x / 2), "sin(pi*x/2), x=[0,1)"),
+    "recip": (lambda x: 1 / (x+1),  "1/(x+1), x=[0, 1)"),
     #"log": (lambda x: math.log(x), "log(x), undefined at input zero"),
     #"log1p": (lambda x: math.log1p(x), "log(1+x)"),
     #"sqrt": (lambda x: math.sqrt(x), "sqrt(x)"),
@@ -42,12 +43,12 @@ FUNCTIONS = {
 
 # Edit these values to change the nightly sweep; there is intentionally no CLI.
 SWEEP = {
-    "input_bits": (8, 9),
-    "input_fraction_bits": (6, 7),
-    "output_fraction_bits": (4, 2),
+    "input_bits": (12, 14, 16),
+    "input_fraction_bits": (12, 14, 16),
+    "output_fraction_bits": (12, 14, 16),
     "degree": (3, 5, 7),
-    "batch_size": (128, ),
-    "coefficient_bits": (12,),
+    "batch_size": (32, 64, 128),
+    "coefficient_bits": (20,),
     "io_bits": (64,),
     "intermediate_bits": (128,),
 }
@@ -174,12 +175,15 @@ def write_sweep_plots(run_dir, rows, *, individual_cases=False):
         axis.set_xticks(ticks)
         axis.set_xlabel(xlabel)
         axis.set_ylabel(ylabel)
-        axis.set_ylim(bottom=0)
         axis.set_axisbelow(True)
         axis.grid(axis="y", alpha=0.25)
         if not ticks:
             axis.text(0.5, 0.5, "No measurements", ha="center", va="center",
                       transform=axis.transAxes)
+
+    def set_cpu_time_scale(axes, plotted_times):
+        maximum = max(plotted_times, default=0)
+        axes[0].set_ylim(0, maximum * 1.08 if maximum else 1)
 
     def plot_cases(axis, field, metric):
         rng = Random(0)
@@ -206,15 +210,38 @@ def write_sweep_plots(run_dir, rows, *, individual_cases=False):
 
     widths = Figure(figsize=(8, 3), constrained_layout=True)
     axes = widths.subplots(1, 2, sharey=True)
+    width_times = []
     for axis, field, label in zip(axes, ("input_bits", "output_bits"),
                                   ("Input width (bits)", "Effective output width (bits)")):
         if individual_cases:
             bits = plot_cases(axis, field, "cpu_seconds")
+            width_times.extend(row["cpu_seconds"] for row in rows
+                               if isinstance(row.get("cpu_seconds"), (int, float)))
         else:
             bits, times = grouped_means(field, "cpu_seconds")
             axis.plot(bits, times, marker="o")
+            width_times.extend(times)
         format_axis(axis, bits, label, "CPU time (s)" if individual_cases else "Mean CPU time (s)")
+    set_cpu_time_scale(axes, width_times)
     widths.savefig(run_dir / "runtime_widths.png", dpi=140)
+
+    parameters = Figure(figsize=(8, 3), constrained_layout=True)
+    parameter_axes = parameters.subplots(1, 2, sharey=True)
+    parameter_times = []
+    for axis, field, label in zip(parameter_axes, ("batch_size", "degree"),
+                                  ("Constraint batch size", "Polynomial degree")):
+        if individual_cases:
+            values = plot_cases(axis, field, "cpu_seconds")
+            parameter_times.extend(row["cpu_seconds"] for row in rows
+                                   if isinstance(row.get("cpu_seconds"), (int, float)))
+        else:
+            values, times = grouped_means(field, "cpu_seconds")
+            axis.plot(values, times, marker="o")
+            parameter_times.extend(times)
+        format_axis(axis, values, label,
+                    "CPU time (s)" if individual_cases else "Mean CPU time (s)")
+    set_cpu_time_scale(parameter_axes, parameter_times)
+    parameters.savefig(run_dir / "runtime_parameters.png", dpi=140)
 
     summary = Figure(figsize=(8, 3), constrained_layout=True)
     timing, counts = summary.subplots(1, 2)
@@ -277,15 +304,6 @@ def render_reports(run_dir, report):
     lines.append(f'<strong>Started:</strong> {escape(str(started_at))} &nbsp; ')
     lines.append(f'<strong>Finished:</strong> {escape(str(finished_at))}')
     lines.append('</p>')
-    lines.append('<p>Charts show averages across all functions in this sweep. Each case with the required measurements counts once.</p>')
-    summary_plot_dir = run_dir / PLOT_DIR_NAME
-    summary_plot_dir.mkdir(parents=True, exist_ok=True)
-    write_sweep_plots(summary_plot_dir, table_rows)
-    lines.extend((
-        f'<figure><img class="runtime-width-plot" src="{PLOT_DIR_NAME}/runtime_widths.png" alt="Mean CPU time by input and effective output width"></figure>',
-        f'<figure><img class="runtime-width-plot" src="{PLOT_DIR_NAME}/degree_summary.png" alt="Mean runtime fractions and mean polynomial count by degree"></figure>',
-        '</section>',
-    ))
 
     environment = report.get("environment", {})
     sweep = environment.get("sweep", {})
@@ -304,6 +322,18 @@ def render_reports(run_dir, report):
         for setting, value in sweep_items
     )
     lines.append(f'<section><h2>Sweep</h2><p>{sweep_summary}</p></section>')
+    
+    summary_plot_dir = run_dir / PLOT_DIR_NAME
+    summary_plot_dir.mkdir(parents=True, exist_ok=True)
+    write_sweep_plots(summary_plot_dir, table_rows)
+    lines.extend((
+        f'<figure><img class="runtime-width-plot" src="{PLOT_DIR_NAME}/runtime_widths.png" alt="Mean CPU time by input and effective output width"></figure>',
+        f'<figure><img class="runtime-width-plot" src="{PLOT_DIR_NAME}/runtime_parameters.png" alt="Mean CPU time by constraint batch size and polynomial degree"></figure>',
+        f'<figure><img class="runtime-width-plot" src="{PLOT_DIR_NAME}/degree_summary.png" alt="Mean runtime fractions and mean polynomial count by degree"></figure>',
+        '</section>',
+    ))
+
+
 
     def sortable_header(field, label, *, rowspan=False):
         span = ' rowspan="2"' if rowspan else ""
@@ -361,6 +391,7 @@ def render_reports(run_dir, report):
         lines.extend((
             f'<section class="function-plots"><h2>{escape(function)} plots</h2>',
             f'<figure><img class="runtime-width-plot" src="{PLOT_DIR_NAME}/functions/{index}/runtime_widths.png" alt="{escape(function)} CPU time by input and output width"></figure>',
+            f'<figure><img class="runtime-width-plot" src="{PLOT_DIR_NAME}/functions/{index}/runtime_parameters.png" alt="{escape(function)} CPU time by constraint batch size and polynomial degree"></figure>',
             f'<figure><img class="runtime-width-plot" src="{PLOT_DIR_NAME}/functions/{index}/degree_summary.png" alt="{escape(function)} timing fractions and polynomial counts by degree"></figure>',
             '</section>',
         ))
