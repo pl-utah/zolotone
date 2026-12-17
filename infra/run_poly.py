@@ -44,10 +44,10 @@ FUNCTIONS = {
 # Edit these values to change the nightly sweep; there is intentionally no CLI.
 SWEEP = {
     "input_format": ((12, 12), (16, 16), (20, 20)),
-    "output_fraction_bits": (12, 14, 16),
-    "degree": (3, 5, 7),
-    "batch_size": (32, 64, 128),
-    "coefficient_bits": (20,),
+    "output_fraction_bits": (14, 20),
+    "degree": (3, 5),
+    "batch_size": (64, 128, 256),
+    "coefficient_bits": (10, 15, 20),
     "io_bits": (64,),
     "intermediate_bits": (128,),
 }
@@ -272,6 +272,29 @@ def write_sweep_plots(run_dir, rows, *, individual_cases=False):
                 "Polynomial count" if individual_cases else "Mean polynomial count")
     summary.savefig(run_dir / "degree_summary.png", dpi=140)
 
+    coefficient_summary = Figure(figsize=(8, 3), constrained_layout=True)
+    count_axis, runtime_axis = coefficient_summary.subplots(1, 2)
+    if individual_cases:
+        coefficient_values = plot_cases(
+            count_axis, "coefficient_bits", "polynomial_count")
+        runtime_values = plot_cases(
+            runtime_axis, "coefficient_bits", "cpu_seconds")
+        count_label, runtime_label = "Polynomial count", "CPU time (s)"
+    else:
+        coefficient_values, counts = grouped_means(
+            "coefficient_bits", "polynomial_count")
+        runtime_values, runtimes = grouped_means(
+            "coefficient_bits", "cpu_seconds")
+        count_axis.plot(coefficient_values, counts, marker="o")
+        runtime_axis.plot(runtime_values, runtimes, marker="o")
+        count_label, runtime_label = "Mean polynomial count", "Mean CPU time (s)"
+    format_axis(count_axis, coefficient_values,
+                "Coefficient precision (bits)", count_label)
+    format_axis(runtime_axis, runtime_values,
+                "Coefficient precision (bits)", runtime_label)
+    coefficient_summary.savefig(
+        run_dir / "coefficient_bits_summary.png", dpi=140)
+
 
 def render_reports(run_dir, report):
     write_json(run_dir / "run_poly.json", report)
@@ -332,6 +355,7 @@ def render_reports(run_dir, report):
         f'<figure><img class="runtime-width-plot" src="{PLOT_DIR_NAME}/runtime_widths.png" alt="Mean CPU time by input and effective output width"></figure>',
         f'<figure><img class="runtime-width-plot" src="{PLOT_DIR_NAME}/runtime_parameters.png" alt="Mean CPU time by constraint batch size and polynomial degree"></figure>',
         f'<figure><img class="runtime-width-plot" src="{PLOT_DIR_NAME}/degree_summary.png" alt="Mean runtime fractions and mean polynomial count by degree"></figure>',
+        f'<figure><img class="runtime-width-plot" src="{PLOT_DIR_NAME}/coefficient_bits_summary.png" alt="Polynomial count and CPU time by coefficient precision"></figure>',
         '</section>',
     ))
 
@@ -395,6 +419,7 @@ def render_reports(run_dir, report):
             f'<figure><img class="runtime-width-plot" src="{PLOT_DIR_NAME}/functions/{index}/runtime_widths.png" alt="{escape(function)} CPU time by input and output width"></figure>',
             f'<figure><img class="runtime-width-plot" src="{PLOT_DIR_NAME}/functions/{index}/runtime_parameters.png" alt="{escape(function)} CPU time by constraint batch size and polynomial degree"></figure>',
             f'<figure><img class="runtime-width-plot" src="{PLOT_DIR_NAME}/functions/{index}/degree_summary.png" alt="{escape(function)} timing fractions and polynomial counts by degree"></figure>',
+            f'<figure><img class="runtime-width-plot" src="{PLOT_DIR_NAME}/functions/{index}/coefficient_bits_summary.png" alt="{escape(function)} polynomial count and CPU time by coefficient precision"></figure>',
             '</section>',
         ))
     lines.append('''<script>
