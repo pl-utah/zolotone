@@ -1,6 +1,9 @@
 """SCIP polynomial fitting, counterexample refinement, and range splitting."""
 
 from pyscipopt import Model, quicksum
+from heapq import nlargest
+from math import log1p
+from random import Random
 import time
 
 if __package__:
@@ -17,6 +20,16 @@ else:
     )
 
 
+def _weighted_sample_indices(weights, batch_size, rng):
+    """Sample without replacement using log(u) / weight as a stable random key."""
+    if len(weights) <= batch_size:
+        return set(range(len(weights)))
+    return set(nlargest(
+        batch_size, range(len(weights)),
+        key=lambda index: log1p(-rng.random()) / weights[index],
+    ))
+
+
 def _fit_integer_polynomial_single(
     samples,
     degree,
@@ -27,6 +40,7 @@ def _fit_integer_polynomial_single(
     margin_factor=100,
     epsilon=1e-15,
     constraint_batch_size=128,
+    refinement_budget=10,
     sumepsilon=1e-12,
     io_bits=64,
     intermediate_bits=128,
@@ -47,8 +61,10 @@ def _fit_integer_polynomial_single(
         raise ValueError("samples must not be empty")
     if degree < 0:
         raise ValueError("degree must be nonnegative")
-    if constraint_batch_size <= 0:
-        raise ValueError("constraint_batch_size must be positive")
+    for name, value in (("constraint_batch_size", constraint_batch_size),
+                        ("refinement_budget", refinement_budget)):
+        if type(value) is not int or value <= 0:
+            raise ValueError(f"{name} must be a positive integer")
     if io_bounds is not None:
         for x, lower, upper in samples:
             if not io_bounds[0] <= lower <= upper <= io_bounds[1]:
@@ -156,22 +172,20 @@ def _fit_integer_polynomial_single(
                 solver.addCons(accumulator >= lo)
                 solver.addCons(accumulator <= hi)
 
-    # Seed the fit with evenly spaced samples, then add counterexamples in batches.
-    initial_count = min(constraint_batch_size, len(samples))
-    active_indices = {
-        round(k * (len(samples) - 1) / (initial_count - 1))
-        if initial_count > 1 else 0
-        for k in range(initial_count)
-    }
-    initial_indices = set(active_indices)
+    # Replace the bounded sample each round. Weights retain violation history;
+    # the fixed seed makes the sampling sequence reproducible for each segment.
+    weights = [1] * len(samples)
+    rng = Random(0)
+    sampled_indices = set()
+    for fit_iteration in range(1, refinement_budget + 1):
+        active_indices = _weighted_sample_indices(weights, constraint_batch_size, rng)
+        if fit_iteration == 1:
+            initial_indices = set(active_indices)
+        sampled_indices.update(active_indices)
+        print(f"Fitting iteration: {fit_iteration}/{refinement_budget}; "
+              f"sampled inputs: {len(active_indices)}")
 
-    i = -1
-    while True:
-        i+=1
-        print("Fitting iteration:", i)
-
-        # Rebuild from accumulated samples only: no previous solution,
-        # increment variables, or solver search state carries into this round.
+        # No previous solution or solver search state carries into this round.
         solver, multipliers = make_solver()
         try:
             for index in sorted(active_indices):
@@ -192,11 +206,12 @@ def _fit_integer_polynomial_single(
             if solution is None:
                 # SCIP tolerances and the restricted grid prevent treating this
                 # as an exact infeasibility proof for the original problem.
-                raise RuntimeError(
-                    f"SCIP returned {status} without a candidate using "
-                    f"{len(active_indices)} samples; this is not an exact "
-                    "infeasibility proof."
-                )
+                message = (f"SCIP returned {status} without a candidate using "
+                           f"{len(active_indices)} samples")
+                if status == "infeasible":
+                    raise RuntimeError(message + "; this is not an exact infeasibility proof.")
+                print(message + "; retrying with a new sample.")
+                continue
 
             # The API returns floats even for integer variables. Round the
             # multiplier first, then multiply by its integer step.
@@ -206,50 +221,45 @@ def _fit_integer_polynomial_single(
             ]
         finally:
             solver.freeProb()
-        integer_terms = [
-            f"{coefficient} * x**{j}"
-            for j, coefficient in enumerate(coefficients)
-        ]
-        
         violations = []
-        violation_details = {}
         for index, (x, lower, upper) in enumerate(samples):
             try:
                 actual = evaluate_integer_polynomial(
                     coefficients, x, shift, io_bits=None,
                     intermediate_bits=intermediate_bits
                 )
-            except OverflowError as error:
+            except OverflowError:
                 violations.append(index)
-                violation_details[index] = str(error)
                 continue
             if not lower <= actual <= upper:
                 violations.append(index)
-                violation_details[index] = f"{actual} is outside [{lower}, {upper}]"
 
         if not violations:
             break
 
-        new_indices = [index for index in violations
-                       if index not in active_indices]
-        if not new_indices:
-            first = violations[0]
-            x, lower, upper = samples[first]
-            raise RuntimeError(
-                f"SCIP candidate violates an active sample at x={x}: "
-                f"{violation_details[first]}."
-            )
+        # Clarkson-style progress test: reweight only when the candidate violates
+        # at most 1/(3*k) of the total weight, where k is the number of terms.
+        violated_weight = sum(weights[index] for index in violations)
+        reweight = 3 * (degree + 1) * violated_weight <= sum(weights)
+        if reweight:
+            for index in violations:
+                weights[index] *= 2
+        print(f"Violated inputs: {len(violations)}; weights doubled: {reweight}")
+    else:
+        raise RuntimeError(
+            f"Refinement budget exhausted after {refinement_budget} solve attempts "
+            f"with at most {constraint_batch_size} sampled inputs per attempt"
+        )
 
-        active_indices.update(new_indices[:constraint_batch_size])
-
-    violation_indices = active_indices - initial_indices
-    # ``i`` starts at zero, so this is the number of solve-and-verify rounds.
+    # Preserve all sampled inputs for diagnostics, even though solver models use
+    # only the current batch. Later samples may include previously correct inputs.
+    violation_indices = sampled_indices - initial_indices
     return (
         coefficients,
         shift,
         tuple(sorted(initial_indices)),
         tuple(sorted(violation_indices)),
-        i + 1,
+        fit_iteration,
     )
 
 
@@ -263,6 +273,7 @@ def fit_integer_polynomial(
     margin_factor=100,
     epsilon=1e-15,
     constraint_batch_size=128,
+    refinement_budget=10,
     sumepsilon=1e-12,
     plot_ax=None,
     io_bits=64,
@@ -276,10 +287,17 @@ def fit_integer_polynomial(
     coefficients, local offsets, Horner products/sums and the shift operand.
     Pass both as None for arbitrary-precision behavior.
     Each segment's shift is derived from its local inputs and coefficient grid.
+    Each solver model samples at most constraint_batch_size inputs. At most
+    refinement_budget solve attempts (including the initial attempt) are made
+    per segment before splitting. Sampling uses a fixed seed and violation weights.
     """
     samples = sorted(samples, key=lambda sample: sample[0])
     if not samples:
         raise ValueError("samples must not be empty")
+    for name, value in (("constraint_batch_size", constraint_batch_size),
+                        ("refinement_budget", refinement_budget)):
+        if type(value) is not int or value <= 0:
+            raise ValueError(f"{name} must be a positive integer")
     io_bounds = _signed_bounds(io_bits, "io_bits")
     _signed_bounds(intermediate_bits, "intermediate_bits")
     if io_bounds is not None:
@@ -305,6 +323,7 @@ def fit_integer_polynomial(
                     margin_factor=margin_factor,
                     epsilon=epsilon,
                     constraint_batch_size=constraint_batch_size,
+                    refinement_budget=refinement_budget,
                     sumepsilon=sumepsilon,
                     io_bits=io_bits,
                     intermediate_bits=intermediate_bits,
@@ -332,7 +351,7 @@ def fit_integer_polynomial(
             threshold = (left_rows[-1][0] + right_rows[0][0]) // 2
             print(
                 f"Fit failed on x in [{rows[0][0]}, {rows[-1][0]}]. "
-                f"Splitting at x={threshold}."
+                f"Splitting at x={threshold}. Reason: {error}"
             )
             left = fit_range(left_rows, left_rows[0][0])
             right = fit_range(right_rows, right_rows[0][0])

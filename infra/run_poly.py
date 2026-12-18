@@ -47,6 +47,7 @@ SWEEP = {
     "output_fraction_bits": (14, 20),
     "degree": (3, 5),
     "batch_size": (64, 128),
+    "refinement_budget": (10,),
     "coefficient_bits": (16, 20, 24),
     "io_bits": (64,),
     "intermediate_bits": (128,),
@@ -133,6 +134,7 @@ def run_case(config, result_path):
         polynomial = fit_integer_polynomial(
             samples, config["degree"], coefficient_bits=config["coefficient_bits"],
             constraint_batch_size=config["batch_size"],
+            refinement_budget=config["refinement_budget"],
             time_limit=GLOBAL_CONFIG["solver_time_limit"],
             io_bits=config["io_bits"], intermediate_bits=config["intermediate_bits"],
             timings=fit_timings,
