@@ -46,8 +46,8 @@ SWEEP = {
     "input_format": ((12, 12), (16, 16), (20, 20)),
     "output_fraction_bits": (14, 20),
     "degree": (3, 5),
-    "batch_size": (64, 128, 256),
-    "coefficient_bits": (10, 15, 20),
+    "batch_size": (64, 128),
+    "coefficient_bits": (16, 20, 24),
     "io_bits": (64,),
     "intermediate_bits": (128,),
 }
