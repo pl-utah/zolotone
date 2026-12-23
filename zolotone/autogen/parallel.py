@@ -1,4 +1,4 @@
-"""Scoped worker count and ordered, worker-local evaluation."""
+"""Ordered, worker-local evaluation for Autogenerate."""
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -8,7 +8,7 @@ import multiprocessing as mp
 from ..solver.parallel_verification import resolve_max_workers
 
 _UNSET = object()
-_workers = ContextVar("autogen_workers", default=1)
+_autogen_workers = ContextVar("autogen_workers", default=1)
 
 
 def _initialize(initialize, initargs):
@@ -72,13 +72,11 @@ def parallel(num_workers=None, *, initialize=None, initargs=()):
     Spawned workers need importable functions, picklable arguments and a
     guarded script entry point.
     """
-    count = _workers.get() if num_workers is None else resolve_max_workers(num_workers)
+    count = _autogen_workers.get() if num_workers is None else resolve_max_workers(num_workers)
     mapper = _Mapper(count, initialize, initargs)
-    token = _workers.set(count)
     try:
         yield mapper
     finally:
-        _workers.reset(token)
         if mapper.pool is not None:
             mapper.pool.shutdown()
         mapper.state = None

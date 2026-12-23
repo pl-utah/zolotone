@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Python model of the fused dot product described by Kaul et al. (2019)."
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["numpy"]
+dependencies = ["numpy", "cloudpickle"]
 
 [project.scripts]
 zolotone = "zolotone.cli:main"
