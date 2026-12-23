@@ -171,37 +171,47 @@ def _build_missing_primitive(
         output_minimum = 0
         output_maximum = mask
 
-    entries: list[int] = []
-    unreachable_points: list[int] = []
-    try:
-        for point in range(lower, upper + 1):
-            result = evaluator.apply_point([point])
-            if result.precondition_error:
-                raise ValueError("domain error in assumptions")
-            if not result.precondition:
-                entries.append(0)
-                unreachable_points.append(point)
-                continue
-            if result.output_error:
-                raise ValueError("domain error in output at reachable input")
-            if result.output is None:
-                raise ValueError("output at reachable input evaluated to inf/nan")
-            scaled = result.output
-            if not output_minimum <= scaled <= output_maximum:
-                raise ZolotoneError(
-                    f"Generated LUT output {scaled} at input point {point} "
-                    f"does not fit {output_dtype!r} "
-                    f"(allowed range [{output_minimum},{output_maximum}])"
-                )
-            # Converts signed int into two's complement
-            raw_value = scaled & mask
+    from .parallel import map_ranges
 
-            entries.append(raw_value)
-    except ValueError as exc:
-        raise ZolotoneError(
-            f"Could not evaluate generated component {component_name!r} "
-            f"at input code {point}: {exc}"
-        ) from exc
+    def evaluate_chunk(points):
+        entries: list[int] = []
+        unreachable_points: list[int] = []
+        try:
+            for point in points:
+                result = evaluator.apply_point([point])
+                if result.precondition_error:
+                    raise ValueError("domain error in assumptions")
+                if not result.precondition:
+                    entries.append(0)
+                    unreachable_points.append(point)
+                    continue
+                if result.output_error:
+                    raise ValueError("domain error in output at reachable input")
+                if result.output is None:
+                    raise ValueError("output at reachable input evaluated to inf/nan")
+                scaled = result.output
+                if not output_minimum <= scaled <= output_maximum:
+                    raise ZolotoneError(
+                        f"Generated LUT output {scaled} at input point {point} "
+                        f"does not fit {output_dtype!r} "
+                        f"(allowed range [{output_minimum},{output_maximum}])"
+                    )
+                # Converts signed int into two's complement
+                raw_value = scaled & mask
+
+                entries.append(raw_value)
+        except ValueError as exc:
+            raise ZolotoneError(
+                f"Could not evaluate generated component {component_name!r} "
+                f"at input code {point}: {exc}"
+            ) from exc
+        return entries, unreachable_points
+
+    entries = []
+    unreachable_points = []
+    for values, unreachable in map_ranges(evaluate_chunk, range(lower, upper + 1)):
+        entries.extend(values)
+        unreachable_points.extend(unreachable)
     if len(unreachable_points) == len(entries):
         raise InfeasibleError(
             f"Generated component {component_name!r} has no reachable input codes"

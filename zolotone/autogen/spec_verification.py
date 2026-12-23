@@ -293,14 +293,14 @@ def zfv(spec: Spec, component: Composite) -> ZFVCertificate:
     except NotImplementedError as exc:
         raise VerificationInconclusive(f"ZFV: MPFI does not support this expression: {exc}") from exc
 
-    collector = _RunCollector()
+    from .parallel import map_ranges
 
-    # Compile C++
     tempdir, evaluate_cpp = jit_compile(component, catch_assertions=True)
-    try:
-        # Enumerate indices without materializing any input or choice domain.
+
+    def verify_chunk(indices):
+        collector = _RunCollector(indices.start)
         input_widths = tuple(item["total_bits"] for item in manifest["enumeration"]["inputs"])
-        for assignment_index in range(manifest["enumeration"]["total_assignments"]):
+        for assignment_index in indices:
             assignment = _decode_assignment(assignment_index, input_widths)
             raw_inputs, choice = assignment[:len(inputs)], assignment[len(inputs):]
             signed_pt = [_signed_pt(raw, dtype) for raw, (_, dtype) in zip(raw_inputs, inputs)]
@@ -416,6 +416,14 @@ def zfv(spec: Spec, component: Composite) -> ZFVCertificate:
                 mode, precision, error_bound, inclusive, assignment_label,
             )
             collector.append(assignment_index, "valid", working_precision)
+        return collector.runs
+
+    collector = _RunCollector()
+    try:
+        indices = range(manifest["enumeration"]["total_assignments"])
+        for runs in map_ranges(verify_chunk, indices):
+            for run in runs:
+                collector.add_run(run)
     finally:
         tempdir.cleanup()
     certificate = ZFVCertificate(manifest, tuple(collector.runs))

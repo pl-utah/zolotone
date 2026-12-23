@@ -385,7 +385,17 @@ def Autogenerate(
     spec: tp.Callable[..., tp.Any],
     *,
     only_LUT: bool = False,
+    num_workers: int | None = None,
 ):
+    """Lower a specification, inheriting the surrounding parallel scope by default."""
+    from .parallel import parallel
+    if num_workers is None:
+        return _autogenerate(name, spec, only_LUT)
+    with parallel(num_workers):
+        return _autogenerate(name, spec, only_LUT)
+
+
+def _autogenerate(name, spec, only_LUT):
     """Lower a specification; only_LUT adds LUT eligibility validation."""
     # Step 1: Obtain spec AST
     original_spec = get_spec(name, spec)
