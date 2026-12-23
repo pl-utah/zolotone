@@ -1,47 +1,84 @@
-"""Ordered batches for LUT generation and exhaustive verification."""
+"""Scoped worker count and ordered, worker-local evaluation."""
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import partial
 import multiprocessing as mp
-import sys
-import threading
 
 from ..solver.parallel_verification import resolve_max_workers
 
+_UNSET = object()
 _workers = ContextVar("autogen_workers", default=1)
 
 
-@contextmanager
-def parallel(num_workers: int):
-    """Opt into Linux fork workers for LUT and ZFV loops in this scope."""
-    token = _workers.set(resolve_max_workers(num_workers))
+def _initialize(initialize, initargs):
+    global _state, _error
+    _error = None
     try:
-        yield
+        _state = initialize(*initargs)
+    except Exception as exc:
+        # An exception escaping a pool initializer becomes BrokenProcessPool.
+        _error = exc
+
+
+def _apply(function, item):
+    if _error is not None:
+        raise _error
+    return function(_state, item)
+
+
+class _Mapper:
+    def __init__(self, count, initialize, initargs):
+        self.count = count
+        self.initialize = initialize
+        self.initargs = initargs
+        self.pool = None
+        self.state = _UNSET
+
+    def map(self, function, items):
+        """Return one result per contiguous chunk, in input order."""
+        length = len(items)
+        if not length:
+            return []
+
+        count = min(self.count, length // 256)
+        if count < 2:
+            if self.initialize is None:
+                return [function(items)]
+            if self.state is _UNSET:
+                self.state = self.initialize(*self.initargs)
+            return [function(self.state, items)]
+
+        # Allow uneven workloads to balance across up to four chunks per worker.
+        size = (length + 4 * count - 1) // (4 * count)
+        chunks = (items[i:i + size] for i in range(0, length, size))
+        if self.pool is None:
+            self.pool = ProcessPoolExecutor(
+                count, mp_context=mp.get_context("spawn"),
+                initializer=_initialize if self.initialize else None,
+                initargs=(self.initialize, self.initargs),
+            )
+        evaluate = partial(_apply, function) if self.initialize else function
+        return list(self.pool.map(evaluate, chunks))
+
+
+@contextmanager
+def parallel(num_workers=None, *, initialize=None, initargs=()):
+    """Map a function over contiguous chunks of a list or range.
+
+    Each worker initializes its state on first use. The callback receives
+    (state, chunk) with an initializer or just (chunk) otherwise.
+
+    Spawned workers need importable functions, picklable arguments and a
+    guarded script entry point.
+    """
+    count = _workers.get() if num_workers is None else resolve_max_workers(num_workers)
+    mapper = _Mapper(count, initialize, initargs)
+    token = _workers.set(count)
+    try:
+        yield mapper
     finally:
         _workers.reset(token)
-
-
-def _initialize(evaluate):
-    # Fork inherits the compiled native evaluators, which cannot be pickled.
-    global _evaluate
-    _evaluate = evaluate
-    _workers.set(1)
-
-
-def _run_chunk(chunk):
-    return _evaluate(chunk)
-
-
-def map_ranges(evaluate, points: range):
-    """Evaluate contiguous ranges in order, keeping small domains serial."""
-    count = min(_workers.get(), len(points) // 256)
-    # Avoid forking from a multithreaded Python host.
-    if (count < 2 or sys.platform != "linux" or mp.current_process().daemon
-            or threading.active_count() > 1):
-        return [evaluate(points)]
-    size = (len(points) + count - 1) // count
-    chunks = (points[i:i + size] for i in range(0, len(points), size))
-    with ProcessPoolExecutor(
-        count, mp_context=mp.get_context("fork"), initializer=_initialize, initargs=(evaluate,),
-    ) as pool:
-        return list(pool.map(_run_chunk, chunks))
+        if mapper.pool is not None:
+            mapper.pool.shutdown()
+        mapper.state = None

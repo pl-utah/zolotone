@@ -7,6 +7,7 @@ import hashlib
 import math
 
 from ..errors import InfeasibleError, MissingError, ZolotoneError
+from .parallel import parallel
 from ..rival import (
     build_integer_evaluator,
     collect_free_vars,
@@ -80,6 +81,56 @@ def _expression_bounds(
             f"Generated component input {expression!r} has no valid encodings"
         )
     return lower, upper
+
+
+def _initialize_lut(expression, precondition, output_dtype, component_name):
+    evaluator = build_integer_evaluator(expression, precondition)
+    return evaluator, output_dtype, component_name
+
+
+def _evaluate_lut(state, points):
+    evaluator, output_dtype, component_name = state
+    output_bits = output_dtype.total_bits()
+    mask = (1 << output_bits) - 1
+    if isinstance(output_dtype, Q):
+        output_minimum = -(1 << (output_bits - 1))
+        output_maximum = (1 << (output_bits - 1)) - 1
+    else:
+        output_minimum = 0
+        output_maximum = mask
+
+    entries: list[int] = []
+    unreachable_points: list[int] = []
+    try:
+        for point in points:
+            result = evaluator.apply_point([point])
+            if result.precondition_error:
+                raise ValueError("domain error in assumptions")
+            if not result.precondition:
+                entries.append(0)
+                unreachable_points.append(point)
+                continue
+            if result.output_error:
+                raise ValueError("domain error in output at reachable input")
+            if result.output is None:
+                raise ValueError("output at reachable input evaluated to inf/nan")
+            scaled = result.output
+            if not output_minimum <= scaled <= output_maximum:
+                raise ZolotoneError(
+                    f"Generated LUT output {scaled} at input point {point} "
+                    f"does not fit {output_dtype!r} "
+                    f"(allowed range [{output_minimum},{output_maximum}])"
+                )
+            # Converts signed int into two's complement
+            raw_value = scaled & mask
+
+            entries.append(raw_value)
+    except ValueError as exc:
+        raise ZolotoneError(
+            f"Could not evaluate generated component {component_name!r} "
+            f"at input code {point}: {exc}"
+        ) from exc
+    return entries, unreachable_points
 
 
 def _build_missing_primitive(
@@ -157,59 +208,16 @@ def _build_missing_primitive(
             precondition = precondition & substitute_spec_node(substituted, placeholder, raw)
         # Assumptions involving other variables cannot be decided at this
         # input alone, so conservatively leave those points reachable.
-    evaluator = build_integer_evaluator(
-        integer_expression,
-        precondition,
-    )
 
-    output_bits = output_dtype.total_bits()
-    mask = (1 << output_bits) - 1
-    if isinstance(output_dtype, Q):
-        output_minimum = -(1 << (output_bits - 1))
-        output_maximum = (1 << (output_bits - 1)) - 1
-    else:
-        output_minimum = 0
-        output_maximum = mask
-
-    from .parallel import map_ranges
-
-    def evaluate_chunk(points):
-        entries: list[int] = []
-        unreachable_points: list[int] = []
-        try:
-            for point in points:
-                result = evaluator.apply_point([point])
-                if result.precondition_error:
-                    raise ValueError("domain error in assumptions")
-                if not result.precondition:
-                    entries.append(0)
-                    unreachable_points.append(point)
-                    continue
-                if result.output_error:
-                    raise ValueError("domain error in output at reachable input")
-                if result.output is None:
-                    raise ValueError("output at reachable input evaluated to inf/nan")
-                scaled = result.output
-                if not output_minimum <= scaled <= output_maximum:
-                    raise ZolotoneError(
-                        f"Generated LUT output {scaled} at input point {point} "
-                        f"does not fit {output_dtype!r} "
-                        f"(allowed range [{output_minimum},{output_maximum}])"
-                    )
-                # Converts signed int into two's complement
-                raw_value = scaled & mask
-
-                entries.append(raw_value)
-        except ValueError as exc:
-            raise ZolotoneError(
-                f"Could not evaluate generated component {component_name!r} "
-                f"at input code {point}: {exc}"
-            ) from exc
-        return entries, unreachable_points
+    with parallel(
+        initialize=_initialize_lut,
+        initargs=(integer_expression, precondition, output_dtype, component_name),
+    ) as workers:
+        results = workers.map(_evaluate_lut, range(lower, upper + 1))
 
     entries = []
     unreachable_points = []
-    for values, unreachable in map_ranges(evaluate_chunk, range(lower, upper + 1)):
+    for values, unreachable in results:
         entries.extend(values)
         unreachable_points.extend(unreachable)
     if len(unreachable_points) == len(entries):
