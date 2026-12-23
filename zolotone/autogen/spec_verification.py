@@ -7,6 +7,8 @@ from fractions import Fraction
 from math import ceil, floor
 from typing import TYPE_CHECKING
 
+import cloudpickle
+
 from .zfv_certificate import (
     ZFVCertificate, _RunCollector, _decode_assignment, _manifest,
 )
@@ -148,7 +150,7 @@ def zfv(spec: Spec, component: Composite) -> ZFVCertificate:
     from .autogen import _expand_faithful_roundings
     from .spec_validation import _spec_input_dtypes, add_input_ranges
     from ..ast.nodes import _annotation_matches
-    from ..codegen.compile_cpp import CppAssertionError, jit_compile
+    from .parallel import parallel
 
     output_dtype = component.dtype
     if not isinstance(output_dtype, (Q, UQ)):
@@ -277,13 +279,49 @@ def zfv(spec: Spec, component: Composite) -> ZFVCertificate:
     manifest = _manifest(
         spec, component, inputs, expanded_choices, rounding_choices, ulp, error_bound, inclusive,
     )
+    enumeration = manifest["enumeration"]
+    input_widths = tuple(item["total_bits"] for item in enumeration["inputs"])
+    collector = _RunCollector()
+    with parallel(
+        initialize=_initialize_zfv,
+        initargs=(
+            cloudpickle.dumps(component), inputs, input_widths,
+            precondition, rounding_allowed, free_vars, [predicate, actual.eq(rounded_reference), checks],
+            cpp_result.name, unrounded_reference, rounded_reference, precision, error_bound, inclusive,
+        ),
+    ) as workers:
+        for runs in workers.map(_verify_chunk, range(enumeration["total_assignments"])):
+            for run in runs:
+                collector.add_run(run)
+    certificate = ZFVCertificate(manifest, tuple(collector.runs))
+    if certificate.checked == 0:
+        raise ZolotoneError("zfv found no reachable input points")
+    return certificate
+
+
+def _verify_chunk(verify, indices):
+    return verify(indices)
+
+
+def _initialize_zfv(
+    serialized_component, inputs, input_widths,
+    precondition, rounding_allowed, free_vars, comparisons,
+    result_name, unrounded_reference, rounded_reference, precision, error_bound, inclusive,
+):
+    from ..codegen.compile_cpp import CppAssertionError, jit_compile
+
+    component = cloudpickle.loads(serialized_component)
+    output_dtype = component.dtype
+    tempdir, evaluate_cpp = jit_compile(component, catch_assertions=True)
+    # The loaded shared object stays mapped after its temporary files are removed.
+    tempdir.cleanup()
     assumptions_machine = rival_compile(
         [wrap_precondition(precondition), *(condition for _, condition in rounding_allowed.values())],
         ["boolean"] * (1 + len(rounding_allowed)), free_vars=free_vars,
     )
     machine = rival_compile(
-        [predicate, actual.eq(rounded_reference), checks], ["boolean"] * 3,
-        free_vars=free_vars + [cpp_result.name],
+        comparisons, ["boolean"] * 3,
+        free_vars=free_vars + [result_name],
     )
     # MPFI evaluates only the unrounded reference; all checks use exact Python arithmetic.
     try:
@@ -293,14 +331,9 @@ def zfv(spec: Spec, component: Composite) -> ZFVCertificate:
     except NotImplementedError as exc:
         raise VerificationInconclusive(f"ZFV: MPFI does not support this expression: {exc}") from exc
 
-    collector = _RunCollector()
-
-    # Compile C++
-    tempdir, evaluate_cpp = jit_compile(component, catch_assertions=True)
-    try:
-        # Enumerate indices without materializing any input or choice domain.
-        input_widths = tuple(item["total_bits"] for item in manifest["enumeration"]["inputs"])
-        for assignment_index in range(manifest["enumeration"]["total_assignments"]):
+    def verify_chunk(indices):
+        collector = _RunCollector(indices.start)
+        for assignment_index in indices:
             assignment = _decode_assignment(assignment_index, input_widths)
             raw_inputs, choice = assignment[:len(inputs)], assignment[len(inputs):]
             signed_pt = [_signed_pt(raw, dtype) for raw, (_, dtype) in zip(raw_inputs, inputs)]
@@ -416,12 +449,9 @@ def zfv(spec: Spec, component: Composite) -> ZFVCertificate:
                 mode, precision, error_bound, inclusive, assignment_label,
             )
             collector.append(assignment_index, "valid", working_precision)
-    finally:
-        tempdir.cleanup()
-    certificate = ZFVCertificate(manifest, tuple(collector.runs))
-    if certificate.checked == 0:
-        raise ZolotoneError("zfv found no reachable input points")
-    return certificate
+        return collector.runs
+
+    return verify_chunk
 
 
 def replay_zfv(

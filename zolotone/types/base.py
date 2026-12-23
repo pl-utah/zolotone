@@ -128,7 +128,9 @@ class Value(Generic[RawT]):
         return ("Value", self.dtype._fingerprint(), self.raw)
 
     def __getattr__(self, name: str):
-        descriptor_attribute = getattr(self.dtype, name, None)
+        # Unpickling may probe attributes before dtype has been restored.
+        dtype = object.__getattribute__(self, "dtype")
+        descriptor_attribute = getattr(dtype, name, None)
         if not callable(descriptor_attribute) or not getattr(
             descriptor_attribute, _VALUE_METHOD_MARKER, False
         ):

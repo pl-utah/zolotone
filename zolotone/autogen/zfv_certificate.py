@@ -155,20 +155,25 @@ class ZFVRun:
 
 
 class _RunCollector:
-    def __init__(self):
+    def __init__(self, start=0):
         self.runs = []
-        self.next_index = 0
+        self.next_index = start
 
     def append(self, index, outcome, precision):
-        if index != self.next_index:
+        self.add_run(ZFVRun(index, index, outcome, precision))
+
+    def add_run(self, run):
+        if run.start != self.next_index:
             raise ValueError("Certificate assignments must be consecutive")
-        run = ZFVRun(index, index, outcome, precision)
-        if self.runs and self.runs[-1].outcome == outcome:
+        if self.runs and self.runs[-1].outcome == run.outcome:
             previous = self.runs[-1]
-            self.runs[-1] = replace(previous, stop=index, replay_precision=max(previous.replay_precision, precision))
+            self.runs[-1] = replace(
+                previous, stop=run.stop,
+                replay_precision=max(previous.replay_precision, run.replay_precision),
+            )
         else:
             self.runs.append(run)
-        self.next_index += 1
+        self.next_index = run.stop + 1
 
 
 def _validate_coverage(runs, total):

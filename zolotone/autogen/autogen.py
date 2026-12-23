@@ -385,8 +385,20 @@ def Autogenerate(
     spec: tp.Callable[..., tp.Any],
     *,
     only_LUT: bool = False,
+    num_workers: int = 1,
 ):
-    """Lower a specification; only_LUT adds LUT eligibility validation."""
+    """Lower a specification using up to num_workers processes for LUTs and ZFV."""
+    from .parallel import _autogen_workers
+    from ..solver.parallel_verification import resolve_max_workers
+
+    token = _autogen_workers.set(resolve_max_workers(num_workers))
+    try:
+        return _autogenerate(name, spec, only_LUT)
+    finally:
+        _autogen_workers.reset(token)
+
+
+def _autogenerate(name, spec, only_LUT):
     # Step 1: Obtain spec AST
     original_spec = get_spec(name, spec)
 
